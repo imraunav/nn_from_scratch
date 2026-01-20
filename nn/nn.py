@@ -74,7 +74,9 @@ class Linear(Layer):
         self.in_features = in_features
         self.out_features = out_features
         weights = rng.standard_normal((in_features, out_features), dtype=fp32)
-        weights *= 0.1
+        weights *= (
+            1 * (2 / (in_features + out_features)) ** 0.5
+        )  # Xavier normal initialise
         bias = np.zeros((1, out_features), dtype=fp32)
         self.params = {
             "weights": Parameter(weights),
@@ -83,17 +85,24 @@ class Linear(Layer):
 
     def forward(self, x: NDArray[fp32]) -> NDArray[fp32]:
         self.x = x
+
+        # (N, in_dim) @ (in_dim, out_dim) -> (N, out_dim)
         y = x @ self.params["weights"].data
+
+        # (N, out_dim) + (1, out_dim) -> (N, out_dim)
         y += self.params["bias"].data
         return y
 
     def backward(self, grad: NDArray[fp32]) -> NDArray[fp32]:
         assert self.x is not None
+
+        # (N, out_dim) -> (1, out_dim)
         self.params["bias"].grad += np.sum(grad, axis=0, keepdims=True)
 
-        # (N, in_dim).T @ (N, out_dim)
+        # (N, in_dim).T @ (N, out_dim) -> (in_dim, out_dim)
         self.params["weights"].grad += self.x.T @ grad
 
+        # (N, out_dim) @ (in_dim, out_dim).T -> (N, in_dim)
         return grad @ self.params["weights"].data.T
 
     def __repr__(self) -> str:
@@ -103,6 +112,8 @@ class Linear(Layer):
 
 
 class Tanh(Layer):
+    """Tanh activation function"""
+
     def __init__(self) -> None:
         super().__init__()
 
@@ -118,6 +129,26 @@ class Tanh(Layer):
 
     def __repr__(self) -> str:
         return "Tanh()"
+
+
+class ReLU(Layer):
+    """ReLU activation function"""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+    def forward(self, x: NDArray[fp32]) -> NDArray[fp32]:
+        y = np.maximum(0.0, x, dtype=fp32)
+        self.y = y
+        return y
+
+    def backward(self, grad: NDArray[fp32]) -> NDArray[fp32]:
+        assert self.y is not None
+        grad *= (self.y > 0).astype(fp32)
+        return grad
+
+    def __repr__(self) -> str:
+        return "ReLU()"
 
 
 # ----------------------------------------------------------------------------
@@ -154,7 +185,7 @@ class FeedForwardNN:
         for layer in self.layers:
             repr.append(str(layer))
 
-        return "--\n--".join(repr)
+        return "FFNN:\n" + "\t" + "\n\t".join(repr) + "\n"
 
 
 # ----------------------------------------------------------------------------
@@ -171,3 +202,82 @@ def mse_loss(
     grad: NDArray = (2.0 / (n * d)) * err
 
     return mse, grad
+
+
+# def softmax(logits: NDArray[fp32]) -> NDArray[fp32]:
+#     max_scores = np.max(logits, axis=-1, keepdims=True)  # stabilisation
+#     counts = np.exp(logits - max_scores, dtype=fp32)
+#     probs = counts / np.sum(counts, axis=-1, keepdims=True, dtype=fp32)
+#     return probs
+
+
+def cross_entropy_loss(
+    logits: NDArray[fp32],
+    targets: NDArray[np.int64],
+) -> Tuple[fp32, NDArray[fp32]]:
+    n, _ = logits.shape
+    assert n == targets.shape[0] and targets.ndim == 1
+
+    # softmax
+    max_idx = np.argmax(logits, axis=-1)
+    logit_maxes = np.max(logits, axis=-1, keepdims=True)
+    # stabilisation
+    # should give 0.0 grad for dL/dlogit_maxes but numerical values very small
+    norm_logits = logits - logit_maxes
+    counts = np.exp(norm_logits, dtype=fp32)
+    counts_sum = np.sum(counts, axis=-1, keepdims=True, dtype=fp32)
+    counts_sum_inv = counts_sum**-1
+    probs = counts * counts_sum_inv
+
+    # logprobs
+    logprobs = np.log(probs)
+    loss = -logprobs[range(n), targets].mean()
+
+    # grads (Karpathy)
+    # dlogprobs = np.zeros_like(probs)
+    # dlogprobs[range(n), targets] = -1.0 / n
+    # dprobs = (1.0 / probs) * dlogprobs
+    # dcounts_sum_inv = (counts * dprobs).sum(axis=-1, keepdims=True)
+    # dcounts = counts_sum_inv * dprobs
+    # dcounts_sum = (-(counts_sum**-2)) * dcounts_sum_inv
+    # dcounts += np.ones_like(counts) * dcounts_sum
+    # dnorm_logits = counts * dcounts
+    # dlogits = dnorm_logits.copy()
+    # dlogit_maxes = (-dnorm_logits).sum(axis=-1, keepdims=True)
+    # dlogit_branch2 = np.zeros_like(dlogits)
+    # dlogit_branch2[range(n), max_idx] = 1.0
+    # dlogit_branch2 *= dlogit_maxes
+    # dlogits += dlogit_branch2
+
+    # grads (gpt)
+    # dlogits2 = probs.copy()
+    # dlogits2[range(n), targets] -= 1.0
+    # dlogits2 /= n
+    # print(np.all(dlogits == dlogits2), np.allclose(dlogits, dlogits2))
+    # dlogits = probs.copy()
+    # dlogits[range(n), targets] -= 1.0
+    # dlogits /= n
+
+    grad = probs.copy()
+    grad[range(n), targets] -= 1.0
+    grad /= n
+    return loss, grad
+
+
+# def cross_entropy_loss(
+#     logits: NDArray[fp32], target: NDArray[np.int64]
+# ) -> Tuple[fp32, NDArray[fp32]]:
+#     n, _ = logits.shape
+#     assert target.shape[0] == n and target.ndim == 1
+#
+#     max_logits = np.max(logits, axis=1, keepdims=True)  # (n, 1)
+#     exp = np.exp(logits - max_logits)
+#     log_sum_exp = max_logits + np.log(np.sum(exp, axis=1, keepdims=True))  # (n, 1)
+#     correct_logits = logits[np.arange(n), target][..., None]  # (n, 1)
+#     ce = np.mean(log_sum_exp - correct_logits, dtype=fp32)  # float32
+#
+#     prob = exp / np.sum(exp, axis=1, keepdims=True, dtype=fp32)
+#     grad = prob
+#     grad[np.arange(n), target] -= 1.0
+#     grad /= n
+#     return ce, grad

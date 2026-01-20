@@ -1,32 +1,31 @@
+#!python
 from time import time
 
 import numpy as np
 
-from nn import FeedForwardNN, Linear, Tanh, mse_loss
+from nn import FeedForwardNN, Linear, ReLU, Tanh, mse_loss
 
 rng = np.random.default_rng(seed=1337)
 
 x = rng.standard_normal((128, 16), dtype=np.float32)
 y = rng.standard_normal((128, 16), dtype=np.float32)
-model = FeedForwardNN(
-    [
-        Linear(16, 256, rng),
-        Tanh(),
-        Linear(256, 256, rng),
-        Tanh(),
-        Linear(256, 256, rng),
-        Tanh(),
-        Linear(256, 256, rng),
-        Tanh(),
-        Linear(256, 16, rng),
-    ]
-)
 
-print(model)
+layers = [
+    Linear(16, 128, rng),
+    Tanh(),
+]
+for _ in range(128):
+    layers.append(Linear(128, 128, rng))
+    layers.append(Tanh())
 
+layers.append(Linear(128, 16, rng))
 
-max_step: int = 10000
-lr = 0.001
+model = FeedForwardNN(layers)
+
+# print(model)
+
+max_step: int = 100000
+lr = 0.01
 losses = []
 for step in range(max_step):
     tic = time()
@@ -41,7 +40,7 @@ for step in range(max_step):
     for param in model.parameters():
         param.data -= lr * param.grad
     toc = time()
-    if step % 100 == 0 or step == max_step - 1:
+    if step % 2500 == 0 or step == max_step - 1:
         print(
             f"Step: {step+1:^{len(str(max_step))}}/{max_step} | "
             f"Loss: {loss:^8.4f} | "
